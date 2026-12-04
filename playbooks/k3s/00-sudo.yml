@@ -1,0 +1,15 @@
+# Schritt 0: sudo ohne Passwort für den Ansible-User (nur nach einer Neuinstallation nötig)
+# Einmalig mit Passwort-Abfrage ausführen:
+#   ansible-playbook playbooks/k3s/00-sudo.yml --ask-become-pass
+- name: sudo ohne Passwort einrichten
+  hosts: k3s_cluster
+  gather_facts: false
+  become: true
+  tasks:
+    - name: User in /etc/sudoers.d eintragen
+      ansible.builtin.lineinfile:
+        path: /etc/sudoers.d/{{ ansible_user }}
+        line: "{{ ansible_user }} ALL=(ALL) NOPASSWD: ALL"
+        create: true
+        mode: "0440"
+        validate: "visudo -cf %s"

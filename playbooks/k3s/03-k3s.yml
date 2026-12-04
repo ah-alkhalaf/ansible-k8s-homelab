@@ -1,0 +1,108 @@
+# Schritt 3: k3s installieren
+# Die k3s-Einstellungen stehen bewusst in /etc/rancher/k3s/config.yaml auf jedem Knoten –
+# dort kannst du später nachlesen und ändern, wie der Knoten konfiguriert ist.
+
+- name: k3s-Server installieren (Master)
+  hosts: server
+  become: true
+  tasks:
+    - name: Konfigurationsordner anlegen
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: "0755"
+
+    - name: k3s-Konfiguration schreiben
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        content: |
+          # k3s-Server – steuert den Cluster
+          node-ip: {{ ansible_host }}
+          tls-san:
+            - {{ ansible_host }}
+            - {{ inventory_hostname }}
+          write-kubeconfig-mode: "0644"   # kubectl auf dem Master ohne sudo
+        mode: "0644"
+
+    - name: k3s installieren (offizielles Installationsskript)
+      ansible.builtin.shell: >
+        curl -sfL https://get.k3s.io |
+        INSTALL_K3S_VERSION={{ k3s_version }} sh -s - server
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Warten, bis der Server bereit ist
+      ansible.builtin.command: k3s kubectl get --raw /readyz
+      register: ready
+      until: ready.rc == 0
+      retries: 30
+      delay: 5
+      changed_when: false
+
+    - name: Beitritts-Token für die Worker lesen
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: node_token
+
+    - name: kubeconfig für deinen Laptop holen
+      ansible.builtin.slurp:
+        src: /etc/rancher/k3s/k3s.yaml
+      register: kubeconfig
+
+    - name: kubeconfig auf dem Laptop speichern (~/.kube/homelab.yaml)
+      become: false
+      delegate_to: localhost
+      ansible.builtin.copy:
+        dest: "{{ lookup('env', 'HOME') }}/.kube/homelab.yaml"
+        content: >-
+          {{ kubeconfig.content | b64decode
+             | replace('127.0.0.1', ansible_host)
+             | replace(': default', ': homelab') }}
+        mode: "0600"
+
+- name: k3s-Agents installieren (Worker)
+  hosts: agents
+  become: true
+  vars:
+    token: "{{ hostvars[groups['server'][0]].node_token.content | b64decode | trim }}"
+  tasks:
+    - name: Konfigurationsordner anlegen
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: "0755"
+
+    - name: k3s-Konfiguration schreiben
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        content: |
+          # k3s-Agent – führt Pods aus und meldet sich beim Server an
+          server: https://{{ k3s_server_ip }}:6443
+          token: {{ token }}
+          node-ip: {{ ansible_host }}
+        mode: "0600"   # enthält das Token
+
+    - name: k3s-Agent installieren
+      ansible.builtin.shell: >
+        curl -sfL https://get.k3s.io |
+        INSTALL_K3S_VERSION={{ k3s_version }} sh -s - agent
+      args:
+        creates: /usr/local/bin/k3s
+
+- name: Prüfen, ob alle 3 Knoten Ready sind
+  hosts: server
+  tasks:
+    - name: Warten, bis 3 Knoten Ready sind
+      ansible.builtin.shell: k3s kubectl get nodes --no-headers | grep -cw Ready
+      register: ready_nodes
+      until: ready_nodes.stdout | int == 3
+      retries: 30
+      delay: 10
+      changed_when: false
+    - name: Knoten anzeigen
+      ansible.builtin.command: k3s kubectl get nodes -o wide
+      register: nodes
+      changed_when: false
+    - name: Ergebnis
+      ansible.builtin.debug:
+        var: nodes.stdout_lines

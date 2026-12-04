@@ -1,0 +1,5 @@
+# Ganzen Cluster aufbauen (frisch installierte PCs: vorher 00-sudo.yml ausführen):
+#   ansible-playbook playbooks/k3s/cluster.yml
+- import_playbook: 01-ssd.yml
+- import_playbook: 02-grundsetup.yml
+- import_playbook: 03-k3s.yml

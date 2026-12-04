@@ -1,0 +1,51 @@
+# Schritt 1: SSD im Master für k3s vorbereiten
+# Das Betriebssystem bleibt auf der HDD. Alles, was k3s speichert (Cluster-Datenbank,
+# Container-Images, Pod-Daten), landet unter /var/lib/rancher – und das liegt auf der SSD.
+
+- name: SSD im Master als k3s-Datenplatte einrichten
+  hosts: server
+  become: true
+  vars:
+    ssd: /dev/sda
+  tasks:
+    - name: Sicherheitscheck – ist /dev/sda wirklich die Crucial-SSD?
+      ansible.builtin.assert:
+        that:
+          - ansible_devices.sda.model is search('Crucial')
+          - ansible_devices.sda.rotational == '0'
+        fail_msg: "/dev/sda ist nicht die erwartete SSD – Abbruch, nichts formatiert."
+
+    - name: Prüfen, ob die SSD schon als k3s-data formatiert ist
+      ansible.builtin.command: blkid -L k3s-data
+      register: label
+      changed_when: false
+      failed_when: false
+
+    - name: SSD neu partitionieren und formatieren (nur wenn noch nicht geschehen)
+      when: label.rc != 0
+      block:
+        - name: Alte Partitionen und Signaturen löschen
+          ansible.builtin.command: wipefs -a {{ ssd }}1 {{ ssd }}
+          changed_when: true
+          failed_when: false
+        - name: Eine Partition über die ganze SSD anlegen
+          community.general.parted:
+            device: "{{ ssd }}"
+            label: gpt
+            number: 1
+            state: present
+            part_end: 100%
+        - name: ext4 mit Label k3s-data erstellen
+          community.general.filesystem:
+            dev: "{{ ssd }}1"
+            fstype: ext4
+            opts: -L k3s-data
+            force: true
+
+    - name: SSD dauerhaft unter /var/lib/rancher einhängen
+      ansible.posix.mount:
+        path: /var/lib/rancher
+        src: LABEL=k3s-data
+        fstype: ext4
+        opts: defaults,noatime
+        state: mounted

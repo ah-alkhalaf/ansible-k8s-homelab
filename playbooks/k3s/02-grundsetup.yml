@@ -1,0 +1,86 @@
+# Schritt 2: Grundsetup, gleich auf allen 3 Knoten
+
+- name: Grundsetup aller Knoten
+  hosts: k3s_cluster
+  become: true
+  tasks:
+    - name: System aktualisieren
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+        autoremove: true
+
+    - name: Benötigte Pakete
+      ansible.builtin.apt:
+        name: [curl, ufw, nfs-common, open-iscsi]
+        state: present
+
+    - name: Swap ausschalten (Kubernetes rechnet mit festem RAM)
+      ansible.builtin.command: swapoff -a
+      changed_when: false
+    - name: Swap-Eintrag aus fstab entfernen
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '\sswap\s'
+        state: absent
+    - name: Swap-Datei löschen
+      ansible.builtin.file:
+        path: /swap.img
+        state: absent
+
+    - name: Alle Knoten in /etc/hosts eintragen (Namen statt IPs)
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '\s{{ item }}$'
+        line: "{{ hostvars[item].ansible_host }} {{ item }}"
+      loop: "{{ groups['k3s_cluster'] }}"
+
+    # Firewall: alles aus dem Heimnetz und aus dem Cluster-internen Netz erlauben,
+    # alles andere von außen blocken.
+    - name: Firewall – SSH erlauben
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+    - name: Firewall – Heimnetz, Pod-Netz (10.42.x) und Service-Netz (10.43.x) erlauben
+      community.general.ufw:
+        rule: allow
+        src: "{{ item }}"
+      loop:
+        - "{{ lan_netz }}"
+        - 10.42.0.0/16
+        - 10.43.0.0/16
+    - name: Firewall – Weiterleitung erlauben (nötig für Pod-Netzwerk)
+      ansible.builtin.lineinfile:
+        path: /etc/default/ufw
+        regexp: '^DEFAULT_FORWARD_POLICY='
+        line: 'DEFAULT_FORWARD_POLICY="ACCEPT"'
+    - name: Firewall einschalten (Standard - eingehend blocken)
+      community.general.ufw:
+        state: enabled
+        policy: deny
+        direction: incoming
+
+    - name: SSH nur noch per Key, kein Passwort-Login
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-nur-key.conf
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+        mode: "0644"
+      notify: ssh neu starten
+
+    - name: Neustart nötig nach Updates?
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_noetig
+    - name: Neustart (nur wenn Updates es verlangen)
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+      when: reboot_noetig.stat.exists
+
+  handlers:
+    - name: ssh neu starten
+      ansible.builtin.service:
+        name: ssh
+        state: restarted
