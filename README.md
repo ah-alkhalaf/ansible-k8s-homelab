@@ -40,13 +40,51 @@ Tipp: die Zeile in `~/.bashrc` eintragen. Oder beide Configs zusammen nutzen:
 
 ## Eigene Manifests (`k8s/`)
 
-Hier kommen deine Kubernetes-YAMLs hin. Beispiel:
+| Datei | Inhalt |
+|---|---|
+| `nginx-deployment.yml` | Deployment: 2 nginx-Pods, verteilt auf die Worker |
+| `nginx-service-ingress.yml` | Service + Ingress: macht nginx über Traefik von außen erreichbar |
 
 ```bash
-kubectl apply -f k8s/nginx-deployment.yml
-kubectl get pods -o wide
-kubectl delete -f k8s/nginx-deployment.yml
+kubectl apply -f k8s/          # alles im Ordner anwenden
+kubectl get pods,svc,ingress -o wide
+curl http://192.168.44.100     # nginx-Startseite (geht auch über .101 / .102)
+kubectl delete -f k8s/         # alles wieder entfernen
 ```
+
+### Warum ein Deployment allein nicht reicht
+
+Ein Deployment startet nur Pods. Deren IPs (`10.42.x.x`) liegen im internen Pod-Netz,
+sind vom Laptop aus nicht erreichbar und ändern sich bei jedem Neustart.
+`containerPort` im Deployment dient nur zur Information und öffnet nichts.
+
+```
+Browser → 192.168.44.100:80
+        → Traefik (LoadBalancer-Service von k3s, lauscht auf allen Knoten)
+        → Ingress-Regel "/"  → Service nginx:80 (feste ClusterIP 10.43.x.x)
+        → einer der nginx-Pods :80
+```
+
+- **Service** findet seine Pods über den `selector` (Label `app: nginx`), nicht über den Namen.
+- **Ingress** sagt Traefik, welche Anfrage an welchen Service geht. `port.number` ist der
+  Port des Service, nicht der des Containers.
+- Alternative ohne Ingress: `type: NodePort` am Service → erreichbar unter
+  `http://<Knoten-IP>:<30000–32767>`.
+
+### Fehlersuche
+
+```bash
+kubectl get endpointslices -l kubernetes.io/service-name=nginx   # leer? → selector passt nicht zu den Labels
+kubectl describe ingress nginx                                   # hat Traefik den Ingress übernommen?
+kubectl port-forward deploy/nginx 8080:80                        # nginx direkt testen: http://localhost:8080
+```
+
+## Voraussetzungen auf dem Laptop
+
+- Ansible mit den Collections `community.general` und `ansible.posix`:
+  `ansible-galaxy collection install community.general ansible.posix`
+- `kubectl`
+- SSH-Key `~/.ssh/id_ed25519`, der auf allen Knoten hinterlegt ist
 
 ## Playbooks (`playbooks/k3s/`)
 
